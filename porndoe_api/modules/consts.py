@@ -87,6 +87,12 @@ def pagination(tree):
     return {"total_videos": total, "per_page": per_page, "total_pages": total_pages}
 
 
+def organization_refs(value):
+    items = value if isinstance(value, list) else [value]
+    return [{"name": item["name"], "url": item.get("url")} for item in items
+            if isinstance(item, dict) and item.get("name")]
+
+
 def extractor_video_list(content, base_url=BASE_URL):
     tree = LexborHTMLParser(content)
     metadata = {}
@@ -104,7 +110,9 @@ def extractor_video_list(content, base_url=BASE_URL):
         seen.add(url)
         data = metadata.get(urlsplit(url).path, {})
         author = node.css_first(".video-item-site")
-        producer = data.get("producer") or data.get("publisher") or {}
+        producers = organization_refs(data.get("producer"))
+        publishers = organization_refs(data.get("publisher"))
+        producer = (producers or publishers or [{}])[0]
         author_url = link(author, base_url)
         if not author_url and producer.get("url"):
             author_url = urljoin(base_url, urlsplit(producer["url"]).path)
@@ -113,7 +121,7 @@ def extractor_video_list(content, base_url=BASE_URL):
         seconds = duration_seconds(node.attributes.get("data-duration"))
         rows.append({
             "url": url, "video_id": urlsplit(url).path.rsplit("/", 1)[-1],
-            "title": anchor.attributes.get("aria-label") or text(node, ".video-item-title"),
+            "title": anchor.attributes.get("aria-label") or text(node, ".video-item-title") or data.get("name"),
             "thumbnail_url": image(node, base_url),
             "preview_video_url": anchor.attributes.get("data-source"),
             "length": format_length(seconds), "duration": seconds,
@@ -126,6 +134,16 @@ def extractor_video_list(content, base_url=BASE_URL):
             "is_vr": node.attributes.get("data-vr") == "true",
             "is_exclusive": node.attributes.get("data-exclusive") == "true",
         })
+        # Some cards have only a short label. Match structured fields by
+        # watch path, never by position in a potentially reordered grid.
+        if producers:
+            rows[-1]["producers"] = producers
+        if publishers:
+            rows[-1]["publishers"] = publishers
+        if data.get("videoQuality"):
+            rows[-1]["video_quality"] = data["videoQuality"]
+        if data.get("license"):
+            rows[-1]["license_url"] = data["license"]
     return rows
 
 
@@ -170,10 +188,6 @@ def extract_video(content, url):
     if not title:
         raise ValueError(f"Video metadata not found at {url}")
     author = data.get("producer") or data.get("publisher") or {}
-    def organization_refs(value):
-        items = value if isinstance(value, list) else [value]
-        return [{"name": item["name"], "url": item.get("url")} for item in items
-                if isinstance(item, dict) and item.get("name")]
     stars = [{"name": n.get("name"), "url": n.get("url")} for n in data.get("actor", [])]
     seconds = duration_seconds(data.get("duration"))
     categories = [{"name": n.text(strip=True), "url": link(n, url)}
